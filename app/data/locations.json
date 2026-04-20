@@ -1,0 +1,7 @@
+[
+  { "location_id": "LOC-001", "location_name": "Lucky's Tavern" },
+  { "location_id": "LOC-002", "location_name": "Sunrise Pub" },
+  { "location_id": "LOC-003", "location_name": "Corner Stop Mini Mart" },
+  { "location_id": "LOC-004", "location_name": "Rosie's Bar & Grill" },
+  { "location_id": "LOC-005", "location_name": "Highway 9 Fuel & Food" }
+]

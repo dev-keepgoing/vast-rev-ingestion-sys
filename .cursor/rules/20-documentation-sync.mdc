@@ -1,0 +1,58 @@
+---
+description: After any code, config, or schema change, check whether project documentation (README, design doc, ADRs, .env.example) is still accurate and update it in the same change if not.
+alwaysApply: true
+---
+
+# Documentation Sync
+
+Any time code, configuration, schema, API contracts, commands, or dependencies change, treat **documentation** as part of the change, not a follow-up. Stale documentation is a defect.
+
+## When this rule fires
+
+Apply this check whenever a turn modifies any of:
+
+- **Runtime / build:** `Dockerfile`, `docker-compose.yml`, `composer.json`, `composer.lock`, `package.json`, PHP version, Node version.
+- **Environment:** `.env.example` (any add/remove/rename of a variable).
+- **HTTP contracts:** files under `routes/`, `app/Http/Controllers/`, `app/Http/Requests/`, response shape, status codes.
+- **Domain contracts:** public methods on services (e.g. `RevenueImportService`, `ReconciliationService`), value objects (e.g. `ImportResult`), enums used in responses.
+- **Persistence:** `database/migrations/`, models with schema-relevant casts, seeders, natural keys, unique constraints, indexes.
+- **Tests:** adding/removing test files that change the documented test count or assertions quoted in the README.
+- **Architecture decisions:** anything that contradicts an existing ADR.
+
+## What to check and update
+
+After the code edit, review these documents **in order** and update any that no longer match reality:
+
+1. **`README.md`** (repo root or `app/README.md` for this project)
+   - Quick start commands actually work as written.
+   - Requirements section matches real prerequisites (Docker Desktop, PHP version, DB).
+   - API examples match current request validation and response shape.
+   - Stated test count, seeder output, and "what to expect at each step" still hold.
+   - "What I would improve with more time" is not now contradicted by something you just shipped.
+2. **`docs/design.md`** and any ADRs referenced from it.
+   - If you changed an idempotency rule, hash field order, unique constraint, reconciliation contract, or batch semantics, update or add an ADR. Do not silently diverge from an ADR.
+3. **`.env.example`** — must enumerate every variable read by `config/*.php` that a new developer needs to run the app.
+4. **Inline references from README/design to file paths, table names, column names, or endpoint paths** — all must still resolve.
+
+## Output contract per turn
+
+At the end of any turn that modifies code in the scope above, the agent must do **one** of these:
+
+- **Update the docs in the same change** (preferred). Call this out in the summary: "Updated `README.md` to reflect new PHP version and fresh-start instructions."
+- **Explicitly state no update is needed**, with a one-line reason: "No doc update required — change is internal refactor with no user-visible or contract impact."
+
+Do **not** leave documentation drift implicit. "I'll update docs later" is not acceptable.
+
+## What not to do
+
+- Do **not** update the README to describe behavior that is not yet implemented.
+- Do **not** copy large verbatim code blocks into the README that will rot — link to the file path and cite line ranges where helpful.
+- Do **not** invent commands, endpoints, or response fields in docs. The doc text must correspond to code that exists in this commit.
+- Do **not** reformat unrelated sections of the README while making targeted updates; keep diffs reviewable.
+
+## Special cases for this repository
+
+- If you change the **hash field order** in `RevenueImportService::computeHash`, you must update the ADR-002 section in `docs/design.md` and the idempotency note in `app/README.md`.
+- If you change the **response shape** of `POST /api/revenue/import` or `GET /api/revenue/reconcile`, update the curl examples and JSON samples in `app/README.md`.
+- If you add or remove tests, reconcile the "Expected output: **N tests, M assertions**" line in `app/README.md`.
+- If you change Docker base image PHP version, update the **Stack** line in the README header and any "requires PHP X.Y" notes.

@@ -1,0 +1,195 @@
+---
+description: Generic Laravel REST API baseline — layering, idempotent ingest patterns, testing and quality conventions. Reusable across similar backend projects.
+alwaysApply: true
+---
+
+# Core — Laravel API (generic baseline)
+
+Copy this file into other repos for the same engineering baseline. Keep project-specific tables, endpoints, and fixtures in a separate project rule file.
+
+## How to read these rules
+
+Rules in this file have three levels of force:
+
+- **Invariant** — never violate. If a request seems to require violating one, stop and surface the conflict instead of proceeding.
+- **Default** — follow unless the project rule file or the current task explicitly overrides it with a stated reason.
+- **Guidance** — apply with judgment. These shape style and approach, not correctness.
+
+Every rule includes a short rationale. When applying a rule to a new situation not covered here, reason from the rationale, not from pattern-matching the example.
+
+---
+
+## Principles (invariant)
+
+- **Correctness over cleverness.** If a clever solution and an obvious solution both work, pick the obvious one. Engineers inherit code they did not write; optimize for that reader.
+- **Money is never a float.** When the project handles money or exact decimals, use `DECIMAL` (e.g. `DECIMAL(10,2)`). `FLOAT` and `DOUBLE` introduce silent rounding errors that compound over time and are nearly impossible to debug in financial data. This rule has no exceptions.
+- **Idempotency decisions are anchored in the design doc.** When a project requires idempotent ingestion, the natural keys, hash field order, and response contracts are defined in that repo's design doc. Do not invent a parallel convention. If the design doc is ambiguous, surface the ambiguity rather than picking silently.
+
+---
+
+## Architecture — layering (invariant)
+
+Enforce this flow:
+
+```
+Request → Controller → Service → Repository → Model → Database
+```
+
+**Controllers** handle HTTP only. Validate input shape, call one service method, return a response. No business rules, no database access, no branching beyond HTTP/status concerns. Rationale: thin controllers keep the HTTP layer replaceable (CLI command, queue job, another framework) without rewriting business logic.
+
+**Services** own business use cases — orchestration, domain rules, workflow. Ingest and reconcile flows live here. Rationale: services are the unit of testable business behavior and the stable interface other products consume.
+
+**Repositories** own all persistence. Services call repositories, not Eloquent models directly. Rationale: this is the seam that keeps tests fast and keeps future products from coupling to concrete tables.
+
+**Models** are Eloquent mappings only — relationships, casts, `$fillable`, `$hidden`. No business logic. Rationale: models that accumulate business logic become the reason for the rewrite three years later.
+
+**Never** query from controllers, route files, or form requests. **Never** put HTTP concepts (Request, Response, status codes) inside services or repositories. Rationale: each violation is a coupling that makes the next change harder.
+
+---
+
+## Typical Laravel layout (default — adapt names per project)
+
+```
+app/Http/Controllers/
+app/Http/Requests/
+app/Services/
+app/Repositories/
+app/Repositories/Contracts/
+app/Models/
+app/Enums/
+app/Exceptions/
+database/migrations/
+database/seeders/
+tests/Feature/
+tests/Unit/
+```
+
+If a project deviates from this layout, the deviation belongs in that project's rule file with a stated reason.
+
+---
+
+## Schema conventions (default)
+
+- **Primary keys:** `BIGINT UNSIGNED AUTO_INCREMENT` unless the design doc specifies otherwise (UUIDs for distributed scenarios, for example).
+- **Hashes:** `VARCHAR(64)` for SHA-256 hex. Never vary this — SHA-256 output is always 64 hex characters.
+- **Status columns:** PHP `BackedEnum` plus DB `ENUM` (or equivalent for the target database). Valid states live in `app/Enums/`. Rationale: enums make invalid states unrepresentable; strings invite typos.
+- **Timestamps:** `TIMESTAMP`. Laravel defaults work; only use `DATETIME` when you have a stated reason.
+
+---
+
+## Idempotent batch ingest — pattern (invariant structure, details per design doc)
+
+Idempotent ingest has three layers. All three are required when the project specifies idempotent behavior.
+
+### Layer 1 — Application fingerprint
+
+Compute a deterministic fingerprint (e.g. SHA-256) of the canonical payload fields. Compare to a stored column on the existing row:
+
+- No existing row → insert
+- Existing row, fingerprint matches → skip (exact duplicate)
+- Existing row, fingerprint differs → update (correction)
+
+**Field order and normalization must be fixed and documented.** Changing the order silently breaks idempotency — the same data produces different hashes, so duplicates appear as new records. If you touch the hash function, treat it as a breaking change.
+
+### Layer 2 — Database uniqueness
+
+Enforce uniqueness on the natural business key for the fact table. This is defined in the project's design doc and migrations. Rationale: the database is the last line of defense. Application logic can have bugs, caches, and race conditions; the unique constraint cannot.
+
+When concurrent inserts race and one loses, the loser hits a duplicate-key error (MySQL error code 1062). Handle this as an idempotent skip, not a user-facing failure. Surfacing a 500 for a duplicate submission defeats the purpose of the design.
+
+### Layer 3 — Transaction scope
+
+Use per-record (or per small unit) transactions for batch processing. Do **not** wrap the entire import batch in one transaction if partial success is required.
+
+Rationale: a single wrapping transaction means one bad row rolls back every good row. For financial data from external partners, partial success is usually the correct behavior — the partner corrects the one bad record rather than resubmitting everything.
+
+If the project requires all-or-nothing semantics, the design doc says so explicitly. Otherwise, per-record transactions are the default.
+
+---
+
+## Error handling — partial failure (default)
+
+- If one row fails validation or persistence, committed rows stay committed. Exception: the project's design doc explicitly requires all-or-nothing.
+- `ValidationException` → attach to per-record `errors[]`, continue processing.
+- Duplicate key (when idempotent) → count as skipped, continue. Not an error.
+- Other `QueryException` or `Throwable` → log with full context, add to `errors[]` or follow the project's documented policy, continue processing.
+- Never swallow exceptions silently. If an exception is caught and not re-thrown, it must be logged.
+
+## Logging (default)
+
+- Failures use `Log::error` with identifiers — entity IDs, batch IDs, exception messages. Context is what makes logs useful six months later.
+- `Log::info` is for successful operational milestones, not failures. Mixing severity levels destroys log signal.
+
+---
+
+## Testing (default)
+
+- Feature tests use `RefreshDatabase` where appropriate.
+- Prefer factories over raw `DB::insert()` in test setup. Rationale: factories evolve with the model; raw inserts go stale silently.
+- Assert **response body and database state**, not HTTP status alone. A 200 with wrong data is a worse bug than a 500 — tests that check only status miss it.
+- Test names describe behavior in plain English: *it skips duplicate records on second import*, not *test_idempotency_2*.
+- For repository integration, prefer a real test database (SQLite in-memory) over heavy Mockery unless you have a stated reason. Rationale: mocks drift from reality; a real database doesn't lie.
+
+---
+
+## PHP conventions (default — 8.2+)
+
+- Readonly properties on value objects.
+- Enums for statuses, never class constants or raw strings.
+- Type hints on all public method parameters and return types. Exceptions require a short comment explaining why.
+- `match` expressions over long `switch` statements where `match` fits.
+- Constructor property promotion where appropriate — reduces boilerplate without losing clarity.
+- Avoid `mixed` without a short comment stating why a narrower type isn't appropriate.
+
+---
+
+## Clean code (guidance)
+
+- One responsibility per method. If the name needs "and" to describe it, split it.
+- Keep methods short; extract private helpers when you'd need a comment to explain a section.
+- No magic strings or numbers — use enums or named constants.
+- No commented-out dead code in deliverables. If you need the old version, git has it.
+- Prefer dependency injection. Do not `new` services or repositories inside other services — use Laravel's container. Rationale: DI is how you swap implementations in tests and in production without touching the consumer.
+
+---
+
+## Cursor guardrails (invariant)
+
+- Do not add Composer packages without a stated reason in the commit or PR description.
+- Do not add a migration without a corresponding Eloquent model when the project uses Eloquent for that table.
+- Prefer Eloquent or Query Builder over hand-written SQL unless a specific performance requirement justifies raw SQL.
+- Do not use `env()` outside config files. Use `config()` backed by a config file. Rationale: `env()` calls outside config break when configs are cached in production.
+- For Dockerized apps, use compose service names for hostnames between containers, not hardcoded `localhost`.
+
+---
+
+## README template (default section order)
+
+When generating a README, prefer this structure:
+
+1. Quick start (minimal commands)
+2. What to expect at each step
+3. Running tests
+4. API overview with example requests
+5. Link to design doc and ADRs
+6. What you would improve with more time
+7. AI usage — what was generated vs hand-written, and which decisions you owned
+
+Rationale: this order answers a new reader's questions in the order they'll ask them. The AI usage section at the end is the honest signal of authorship.
+
+---
+
+## When a rule and a task conflict
+
+If following a rule in this file would make a task impossible or wrong, stop and surface the conflict. Do not silently deviate. Options in priority order:
+
+1. Re-read the task — the conflict may be a misreading.
+2. Check the project rule file — it may already override this default.
+3. Check the design doc — it may already address the case.
+4. Ask the human operator for a decision rather than guessing.
+
+Rationale: silent deviation in the name of "being helpful" is how systems accumulate invisible debt. Surfacing the conflict is the helpful move.
+
+---
+
+*This file is intentionally domain-agnostic. Pair it with a project-scoped rule file for application-specific tables, endpoints, and tests.*

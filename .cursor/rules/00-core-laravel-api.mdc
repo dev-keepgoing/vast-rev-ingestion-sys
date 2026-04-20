@@ -1,0 +1,108 @@
+---
+description: Generic Laravel REST API conventions — reusable across similar backend projects (layering, quality bar, ingest/idempotency patterns without domain names).
+alwaysApply: true
+---
+
+# Core — Laravel API (generic)
+
+Copy this file into other repos when you want the same engineering baseline. **Do not** put product-specific table names, endpoints, or assessment fixtures here — those belong in a project-scoped rule file.
+
+## Principles
+
+- Prefer **correctness and clarity** over cleverness.
+- When the project handles **money or exact decimals**: use **`DECIMAL`** (e.g. `DECIMAL(10,2)`), never **FLOAT** or **DOUBLE**.
+- When the project requires **idempotent ingestion**: every decision must align with the **design doc** for that repo (natural keys, hash field order, and response contracts are defined there).
+
+## Architecture — layering
+
+Enforce this flow:
+
+`Request → Controller → Service → Repository → Model → Database`
+
+- **Controllers:** HTTP only — validate input shape, call **one** service method, return a response. No business rules, no DB access, no branching beyond HTTP/status concerns.
+- **Services:** Own **application/business** use cases (orchestration, domain rules). This is where ingest/reconcile workflows live for this codebase’s design.
+- **Repositories:** Own **all** persistence. Services call repositories, not Eloquent models directly (keeps testing and future product boundaries clean).
+- **Models:** Eloquent mapping only — relationships, casts, `$fillable` / `$hidden`. No business logic.
+- **Never** query from controllers, route files, or Form requests.
+- **Never** put HTTP concepts (Request/Response, status codes) inside services or repositories.
+
+## Typical Laravel layout (adapt names per project)
+
+- `app/Http/Controllers/`
+- `app/Http/Requests/`
+- `app/Services/`
+- `app/Repositories/` and `app/Repositories/Contracts/`
+- `app/Models/`
+- `app/Enums/`
+- `app/Exceptions/`
+- `database/migrations/`, `database/seeders/`
+- `tests/Feature/`, `tests/Unit/`
+
+## Schema conventions (when applicable)
+
+- **Primary keys:** `BIGINT UNSIGNED AUTO_INCREMENT` unless the design doc says otherwise.
+- **Hashes:** `VARCHAR(64)` for SHA-256 hex.
+- **Status columns:** prefer **enums** (PHP `BackedEnum` + DB `ENUM` or equivalent) over unconstrained strings — valid states live in `app/Enums/`.
+- **Timestamps:** `TIMESTAMP` for Laravel defaults unless you have a reason to use `DATETIME`.
+
+## Idempotent batch ingest — pattern (details per project design doc)
+
+1. **Application layer:** Compute a **deterministic** fingerprint (e.g. SHA-256) of the **canonical** payload fields. Compare to a stored column on the existing row (if any): insert vs skip (duplicate) vs update (correction). **Field order and normalization must be fixed** and documented — changing them breaks idempotency silently.
+2. **Database layer:** Enforce **uniqueness on the natural business key** for the fact table (defined in that project’s ADR/migrations). Concurrent inserts that race must hit a duplicate-key error; handle it as **idempotent skip** (e.g. MySQL **1062**), not as a user-facing failure, per product rules.
+3. **Transactions:** Use **per-record** (or per small unit) transactions for batch processing — **do not** wrap the **entire** import batch in one transaction if partial success is required.
+
+## Error handling — partial failure
+
+- If one row in a batch fails validation or persistence, **committed rows stay committed** unless the product explicitly requires all-or-nothing (this project: partial success).
+- **ValidationException** → attach to per-record `errors[]`, continue.
+- **Duplicate key** (when idempotent) → count as **skipped**, continue.
+- Other **QueryException** / **Throwable** → log with context, add to `errors[]` or follow product policy, continue as specified.
+
+## Logging
+
+- Failures: **`Log::error`** with identifiers (entity ids, batch id if any, exception message). Avoid `Log::info` for failures.
+
+## Testing (generic)
+
+- Feature tests: **`RefreshDatabase`** where appropriate.
+- Prefer **factories** over raw `DB::insert()` in setup.
+- Assert **response body and database state**, not HTTP status alone.
+- Test names in plain English describing behavior.
+- For repository integration, prefer a **real** test database (e.g. SQLite in-memory) over heavy Mockery unless you have a reason.
+
+## PHP (8.2+)
+
+- Readonly properties on value objects; **enums** for statuses; **type hints** on all public methods; **`match`** over long `switch` where it helps; constructor property promotion where appropriate.
+- Avoid `mixed` without a short comment why.
+
+## Clean code
+
+- One responsibility per method; if the name needs “and,” split it.
+- Keep methods short; extract private helpers when needed.
+- No magic strings/numbers — enums or named constants.
+- No commented-out dead code in deliverables.
+- Prefer **dependency injection** — do not `new` services/repositories inside other services; use the container.
+
+## Cursor — generic guardrails
+
+- Do not add Composer packages without a stated reason.
+- Do not add a migration without a corresponding model when the project uses Eloquent for that table.
+- Prefer **Eloquent / Query Builder** over hand-written SQL unless the team standard says otherwise.
+- Do not use **`env()`** outside config — use **`config()`** backed by config files.
+- For Dockerized apps: use **compose service names** for hostnames, not hardcoded `localhost`, when connecting between containers.
+
+## README template (generic)
+
+When generating a README, prefer this section order:
+
+1. Quick start (minimal commands)
+2. What to expect at each step
+3. Running tests
+4. API overview + example requests
+5. Link to design doc / ADRs
+6. What you would improve with more time
+7. AI usage (what was generated vs hand-written)
+
+---
+
+*This file is intentionally domain-agnostic. Pair it with a `10-project-*.mdc` (or similar) for app-specific tables, endpoints, and tests.*
